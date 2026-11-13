@@ -9,8 +9,8 @@ use axum::{Json, Router};
 
 use crate::shared::{
     AuthReq, AuthResp, CallReq, McpInfo, McpManifest, McpRenameReq, McpUpsertReq, ReactReq,
-    ReactResp, ReportCallReq, ResolveResp, SecretInfo, SecretSetReq, SetToolsReq, ToolMeta,
-    TransferReq, stitch,
+    ReactResp, ReportCallReq, ResolveResp, SecretInfo, SecretSetReq, SecretValueResp, SetToolsReq,
+    ToolMeta, TransferReq, stitch,
 };
 
 use super::auth;
@@ -67,6 +67,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/v1/secret", get(secret_list).put(secret_set))
         .route("/v1/secret/{key}", delete(secret_delete))
+        // 显式索取单个变量的明文值（仅本人；响应不缓存）。
+        .route("/v1/secret/{key}/value", get(secret_value))
         .route("/v1/run/{owner}/{name}/resolve", post(run_resolve))
         .route("/v1/run/{owner}/{name}/call", post(run_call))
         .route("/v1/run/{owner}/{name}/report", post(run_report))
@@ -1104,6 +1106,42 @@ async fn secret_delete(
         return Err(ApiError::not_found("未找到该变量"));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 取单个变量的明文值（仅限本人）。
+///
+/// 凭据池平时只回显变量名，这里是唯一的明文出口，用于自查——例如把
+/// `AIKO_HUB_KEY` 复制到本地环境变量、或在别的机器上配置同一个 MCP。
+/// 三道约束：
+/// - 必须登录，且 `owner_id` 固定为调用者 `claims.sub`，不存在越权读取的路径；
+/// - 未设置该变量返回 404，而不是空值（避免与「值为空串」混淆）；
+/// - 响应带 `Cache-Control: no-store`，明文不进任何中间层缓存。
+async fn secret_value(
+    State(state): S,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let claims = auth::require_user(&state, &headers).await?;
+    let row = state
+        .db
+        .query_opt(
+            "SELECT nonce, ciphertext, updated_at FROM secrets WHERE owner_id = ?1 AND key = ?2",
+            db_params![claims.sub, key],
+        )
+        .await?;
+    let (nonce, ct, updated_at) = match row {
+        Some(r) => (r.get::<Vec<u8>>(0)?, r.get::<Vec<u8>>(1)?, r.get::<String>(2)?),
+        None => return Err(ApiError::not_found("未找到该变量")),
+    };
+    let value = crypto::decrypt(&state.master_key, &nonce, &ct)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(SecretValueResp {
+            key,
+            value,
+            updated_at,
+        }),
+    ))
 }
 
 // ---------------------------------------------------------------------------

@@ -356,6 +356,18 @@ pub struct SecretInfo {
     pub updated_at: String,
 }
 
+/// `GET /v1/secret/{key}/value` 的响应：显式索取单个变量的明文值。
+///
+/// 凭据池默认只回显变量名（`SecretInfo`），这个结构是唯一的明文出口，
+/// 只对**变量本人**开放——返回值等同于该凭据本身（例如 `AIKO_HUB_KEY`），
+/// 不能出现在日志、缓存或他人可见的响应里。
+#[derive(Serialize, Deserialize)]
+pub struct SecretValueResp {
+    pub key: String,
+    pub value: String,
+    pub updated_at: String,
+}
+
 /// `tsk run` 的解析响应：Hub 返回**原始** manifest（含 `{VAR}` 占位符）、该包声明的
 /// 全部变量（`required`），以及调用者**线上**已设置的相关变量值（`vars`，仅在已登录时非空）。
 /// 客户端据此用「本地变量覆盖线上变量」的优先级在本地完成凭据缝合。
@@ -386,7 +398,8 @@ pub struct ErrorResp {
 // ---------------------------------------------------------------------------
 
 /// 已知的逻辑分类。仅用于校验/默认，存储与检索均按字符串处理（保持可扩展）。
-pub const SKILL_CATEGORIES: [&str; 4] = ["skill", "kb", "toolchain", "agent"];
+/// extension 分类由 aiko 客户端的插件宿主管理，服务端仅作为分类标签与检索维度存在。
+pub const SKILL_CATEGORIES: [&str; 5] = ["skill", "kb", "toolchain", "agent", "extension"];
 
 /// 不同分类的「能力说明书」文件名：agent 分类用 `AGENT.md`，其余一律用 `SKILL.md`。
 /// 服务端始终以 `skill_md` 字段承载其全文，文件名仅用于本地打包/解包与市场展示。
