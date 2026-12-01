@@ -159,9 +159,9 @@ ADMIN_TOKEN=请改成强随机串 triskelion
 面板能力：
 
 - **概览** —— 用户 / 技能 / MCP / 凭据规模，24h 与累计调用量、错误率，24 小时热门工具、最近错误。
-- **技能 / MCP** —— 全量资源清单，可逐个**配置可见性**：private / public，以及 public 资源对**哪些分组可见**；亦可删除。
+- **技能 / MCP** —— 全量资源清单，可逐个**查看详情**（说明书 / 运行清单）、**下载压缩体**、**配置可见性**：private / public，以及 public 资源对**哪些分组可见**；亦可删除。
 - **用户** —— 用户增删改查（CRUD）：新建账号、调整所属分组（可绑定**多个**分组）、重置密码、删除（连带其技能 / MCP / 凭据）。
-- **分组** —— 分组增删改查（CRUD）。分组用于控制市场资源的可见范围；用户与分组为多对多关系，删除分组只解除成员关联，不删除用户。
+- **分组** —— 分组增删改查（CRUD）。分组用于控制市场资源的可见范围；用户与分组为多对多关系，删除分组只解除成员关联，不删除用户。行内「管理员」可为每个分组指定**分组管理员**（见下）。
 - **标签** —— 受管标签增删改查（CRUD），默认内置「官方」「社区」。在技能 / MCP 的「配置」里为资源分配标签；市场可按标签筛选，资源卡片亦展示标签徽章。
 - **调用日志** —— 工具调用审计（每次经 Hub 网关代调用都会记录）。
 - **数据迁移** —— 一键导入 / 导出**全量资源包**（见下，已含分组、标签与可见性配置）。
@@ -172,6 +172,32 @@ ADMIN_TOKEN=请改成强随机串 triskelion
 public 资源限定为仅指定分组可见——此时只有归属这些分组的登录用户能在市场看到、拉取、调用它
 （资源作者本人始终可见）；匿名访客只能看到「所有分组可见」的资源。普通用户登录后从**个人中心**
 查看与管理「我的技能 / 我的 MCP / 我的变量」；未登录则只呈现技能市场与 MCP 市场。
+
+### 分组管理员（局部管理员）
+
+超级管理员可在「分组」页为每个分组指定一名或多名**分组管理员**（普通用户账号）。被指定的人
+访问 `#admin`，切到「分组管理员」入口，用**自己的账号密码**登录，范围严格收敛到所管辖的分组：
+
+- 只能看到、下载**管辖分组成员的资源**（含私有资源，便于本地审查）；
+- 可以调整这些资源的可见性：private / public，公开时只能选择**自己管辖的分组**；
+- 当前已授予的其他分组（超级管理员设置的）原样保留；「所有分组可见」在显式选择分组后收窄为所选集合；
+- 不能改成员归属、标签、别的分组的资源，也不会看到全站数据。
+
+鉴权走用户自己的 JWT（`/v1/auth/login`），与 `ADMIN_TOKEN` 两套身份互不干扰：
+
+```bash
+TOKEN=$(curl -s -X POST http://<hub>/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"<账号>","password":"<密码>"}' | jq -r .token)
+curl -H "Authorization: Bearer $TOKEN" http://<hub>/v1/group-admin/me
+curl -H "Authorization: Bearer $TOKEN" http://<hub>/v1/group-admin/skills
+curl -H "Authorization: Bearer $TOKEN" \
+  http://<hub>/v1/group-admin/skills/<owner>/<name>/archive -o pkg.tar.zst
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"visibility":"public","group_ids":[<分组 id>]}' \
+  http://<hub>/v1/group-admin/skills/<owner>/<name>
+```
+
+同一组接口可直接被 CLI / agent 复用：登录换 JWT → 列表 / 详情 / 下载 → 审查后 PATCH 可见性。
 
 ### 全量资源包导入 / 导出
 

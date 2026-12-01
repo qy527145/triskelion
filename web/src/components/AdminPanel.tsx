@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { admin, ApiError } from "../lib/api";
+import { admin, api, groupAdmin, saveBlob, ApiError } from "../lib/api";
 import { docFilename, humanSize, parseGroupVisibility, SKILL_CATEGORIES } from "../lib/types";
 import type {
   AdminGroup,
@@ -12,10 +12,14 @@ import type {
   CallLog,
   CallsQuery,
   CallsResp,
+  GroupAdminMcp,
+  GroupAdminSkill,
+  GroupAdminSkillDetail,
   GroupVisibility,
   ImportSummary,
   LdapSyncResp,
   LdapTestResp,
+  ManagedGroup,
   McpManifest,
   Protocol,
   Runtime,
@@ -25,9 +29,16 @@ import type {
 } from "../lib/types";
 import Modal from "./Modal";
 import Brand from "./Brand";
+import Markdown from "./Markdown";
 import { DownloadIcon, LogoutIcon, PlusIcon, Spinner, StarIcon, TrashIcon } from "./icons";
 
 const TOKEN_KEY = "tsk_admin_token";
+/** 分组管理员的登录会话（用户 JWT），与超级管理员的 ADMIN_TOKEN 分开存。 */
+const GROUP_SESSION_KEY = "tsk_group_admin_session";
+/** 退出 / 失效时一并清掉市场登录态，避免分组管理员换号后仍带着旧 token。 */
+function clearGroupSession() {
+  sessionStorage.removeItem(GROUP_SESSION_KEY);
+}
 
 /** 侧边导航按「资源 / 成员 / 运维」分组，把相关页面组织在一起。 */
 const NAV_SECTIONS = [
@@ -57,9 +68,40 @@ const NAV_SECTIONS = [
 ] as const;
 type AdminTab = (typeof NAV_SECTIONS)[number]["tabs"][number]["id"];
 
+function loadGroupSession(): { token: string; username: string } | null {
+  const raw = sessionStorage.getItem(GROUP_SESSION_KEY);
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as { token?: string; username?: string };
+    return v.token ? { token: v.token, username: v.username ?? "" } : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function AdminPanel() {
   const [token, setToken] = useState<string | null>(() => sessionStorage.getItem(TOKEN_KEY));
+  const [groupSession, setGroupSession] = useState(() => loadGroupSession());
   const [authed, setAuthed] = useState(false);
+
+  function logout() {
+    sessionStorage.removeItem(TOKEN_KEY);
+    clearGroupSession();
+    setToken(null);
+    setGroupSession(null);
+    setAuthed(false);
+  }
+
+  // 分组管理员：用市场账号登录，进入收敛到管辖分组的后台。
+  if (groupSession) {
+    return (
+      <GroupAdminDashboard
+        token={groupSession.token}
+        username={groupSession.username}
+        onLogout={logout}
+      />
+    );
+  }
 
   if (!token || !authed) {
     return (
@@ -69,44 +111,63 @@ export default function AdminPanel() {
           setToken(t);
           setAuthed(true);
         }}
+        onGroupAuthed={(s) => {
+          sessionStorage.setItem(GROUP_SESSION_KEY, JSON.stringify(s));
+          setGroupSession(s);
+        }}
       />
     );
   }
-  return (
-    <Dashboard
-      token={token}
-      onLogout={() => {
-        sessionStorage.removeItem(TOKEN_KEY);
-        setToken(null);
-        setAuthed(false);
-      }}
-    />
-  );
+  return <Dashboard token={token} onLogout={logout} />;
 }
 
 // ---------------------------------------------------------------------------
-// 令牌入口
+// 登录入口：超级管理员（ADMIN_TOKEN）/ 分组管理员（本账号）
 // ---------------------------------------------------------------------------
 
-function TokenGate({ onAuthed }: { onAuthed: (token: string) => void }) {
+function TokenGate({
+  onAuthed,
+  onGroupAuthed,
+}: {
+  onAuthed: (token: string) => void;
+  onGroupAuthed: (s: { token: string; username: string }) => void;
+}) {
+  const [mode, setMode] = useState<"super" | "group">("super");
   const [value, setValue] = useState(sessionStorage.getItem(TOKEN_KEY) ?? "");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function submit() {
-    const t = value.trim();
-    if (!t) return;
     setBusy(true);
     setError("");
     try {
-      await admin.stats(t); // 验证令牌
-      onAuthed(t);
+      if (mode === "super") {
+        const t = value.trim();
+        if (!t) return;
+        await admin.stats(t); // 验证令牌
+        onAuthed(t);
+      } else {
+        if (!username.trim() || !password) return;
+        const resp = await api.login(username.trim(), password);
+        try {
+          await groupAdmin.me(resp.token); // 验证确实是分组管理员
+        } catch (e) {
+          const err = e as ApiError;
+          throw new ApiError(
+            err.status,
+            err.status === 403 ? "该账号不是任何分组的分组管理员" : err.message,
+          );
+        }
+        onGroupAuthed({ token: resp.token, username: resp.username });
+      }
     } catch (e) {
       const err = e as ApiError;
       setError(
         err.status === 503
           ? "管理后台未启用：服务端未设置 ADMIN_TOKEN 环境变量。"
-          : err.message || "令牌校验失败",
+          : err.message || "校验失败",
       );
     } finally {
       setBusy(false);
@@ -119,19 +180,70 @@ function TokenGate({ onAuthed }: { onAuthed: (token: string) => void }) {
         <div className="mb-6">
           <Brand sub="管理后台" />
         </div>
-        <p className="mb-5 text-sm text-slate-400">
-          输入 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs">ADMIN_TOKEN</code>{" "}
-          进入。仅平台管理员可用。
-        </p>
-        <input
-          type="password"
-          autoFocus
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && submit()}
-          placeholder="ADMIN_TOKEN"
-          className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-300 focus:ring-4 focus:ring-indigo-500/10"
-        />
+        <div className="mb-5 flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-sm">
+          {(
+            [
+              { id: "super", label: "超级管理员" },
+              { id: "group", label: "分组管理员" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              onClick={() => {
+                setMode(m.id);
+                setError("");
+              }}
+              className={`flex-1 rounded-lg px-3 py-1.5 font-semibold transition ${
+                mode === m.id ? "bg-white text-indigo-600 shadow-sm" : "text-slate-500"
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+
+        {mode === "super" ? (
+          <>
+            <p className="mb-5 text-sm text-slate-400">
+              输入{" "}
+              <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs">
+                ADMIN_TOKEN
+              </code>{" "}
+              进入。仅平台管理员可用。
+            </p>
+            <input
+              type="password"
+              autoFocus
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submit()}
+              placeholder="ADMIN_TOKEN"
+              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-300 focus:ring-4 focus:ring-indigo-500/10"
+            />
+          </>
+        ) : (
+          <>
+            <p className="mb-5 text-sm text-slate-400">
+              用你自己的账号登录，管理本组成员上传资源的可见性。
+            </p>
+            <input
+              autoFocus
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="用户名"
+              className="mb-3 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-300 focus:ring-4 focus:ring-indigo-500/10"
+            />
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submit()}
+              placeholder="密码"
+              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-300 focus:ring-4 focus:ring-indigo-500/10"
+            />
+          </>
+        )}
+
         {error && <div className="mt-3 text-sm text-rose-500">{error}</div>}
         <button
           onClick={submit}
@@ -557,7 +669,7 @@ function LabelBadges({ labels }: { labels: { id: number; name: string }[] }) {
 }
 
 /** 把存储的 group_visibility 字符串渲染成简短标签。 */
-function groupVisLabel(raw: string, groups: AdminGroup[]): string {
+function groupVisLabel(raw: string, groups: { id: number; name: string }[]): string {
   const v = parseGroupVisibility(raw);
   if (v === "all") return "所有分组";
   if (v.length === 0) return "仅作者";
@@ -641,6 +753,7 @@ interface ResourceRow {
   name: string;
   visibility: string;
   group_visibility: string;
+  version: string;
   labels: { id: number; name: string }[];
   meta: string; // 技能=分类，MCP=运行时/协议
   likes: number;
@@ -658,6 +771,7 @@ function toRow(kind: ResourceKind, r: AdminSkill | AdminMcp): ResourceRow {
     name: r.name,
     visibility: r.visibility,
     group_visibility: r.group_visibility,
+    version: r.version,
     labels: r.labels,
     likes: r.likes,
     favorites: r.favorites,
@@ -697,6 +811,7 @@ function ResourcesManager({ token, notify }: { token: string; notify: (m: string
   const [batchTransfer, setBatchTransfer] = useState(false);
   const [visEdit, setVisEdit] = useState<ResourceRow | null>(null);
   const [content, setContent] = useState<ResourceRow | null>(null);
+  const [viewing, setViewing] = useState<ResourceRow | null>(null);
 
   // 切换类型 / 过滤时复位分页与选择。
   useEffect(() => {
@@ -898,6 +1013,7 @@ function ResourcesManager({ token, notify }: { token: string; notify: (m: string
                 <td className="px-5 py-3 text-xs text-slate-400">{r.updated_at}</td>
                 <td className="px-5 py-3">
                   <RowActions>
+                    <MiniButton onClick={() => setViewing(r)}>查看</MiniButton>
                     <MiniButton onClick={() => setContent(r)}>编辑</MiniButton>
                     <MiniButton onClick={() => setVisEdit(r)}>配置</MiniButton>
                     <MiniButton tone="rose" onClick={() => delOne(r)}>
@@ -1006,6 +1122,15 @@ function ResourcesManager({ token, notify }: { token: string; notify: (m: string
             notify("已更新");
             reload();
           }}
+        />
+      )}
+      {viewing && (
+        <ResourceDetailModal
+          token={token}
+          row={viewing}
+          groups={groups}
+          onClose={() => setViewing(null)}
+          notify={notify}
         />
       )}
     </div>
@@ -2103,6 +2228,7 @@ function GroupsTable({ token, notify }: { token: string; notify: (m: string) => 
     [token],
   );
   const [modal, setModal] = useState<{ edit: AdminGroup | null } | null>(null);
+  const [adminsFor, setAdminsFor] = useState<AdminGroup | null>(null);
   if (loading || error) return <StateLine loading={loading} error={error} />;
   const rows = data!;
 
@@ -2132,16 +2258,22 @@ function GroupsTable({ token, notify }: { token: string; notify: (m: string) => 
       {rows.length === 0 ? (
         <Panel>还没有分组。点击「新建分组」创建第一个。</Panel>
       ) : (
-        <Table head={["分组名", "描述", "成员数", "创建于", "操作"]}>
+        <Table head={["分组名", "描述", "成员数", "分组管理员", "创建于", "操作"]}>
           {rows.map((g) => (
             <tr key={g.id} className="text-slate-700">
               <td className="px-5 py-3 font-semibold text-slate-800">{g.name}</td>
               <td className="px-5 py-3 text-slate-500">{g.description || "—"}</td>
               <td className="px-5 py-3 text-slate-500">{g.users}</td>
+              <td className="px-5 py-3 text-xs text-slate-500">
+                {g.admins.length > 0
+                  ? g.admins.map((a) => a.username).join("、")
+                  : <span className="text-slate-300">—</span>}
+              </td>
               <td className="px-5 py-3 text-xs text-slate-400">{g.created_at}</td>
               <td className="px-5 py-3">
                 <RowActions>
                   <MiniButton onClick={() => setModal({ edit: g })}>编辑</MiniButton>
+                  <MiniButton onClick={() => setAdminsFor(g)}>管理员</MiniButton>
                   <MiniButton tone="rose" onClick={() => del(g)}>
                     <TrashIcon width={13} height={13} />
                   </MiniButton>
@@ -2158,6 +2290,18 @@ function GroupsTable({ token, notify }: { token: string; notify: (m: string) => 
           onClose={() => setModal(null)}
           onSaved={(msg) => {
             setModal(null);
+            notify(msg);
+            reload();
+          }}
+        />
+      )}
+      {adminsFor && (
+        <GroupAdminsModal
+          token={token}
+          group={adminsFor}
+          onClose={() => setAdminsFor(null)}
+          onSaved={(msg) => {
+            setAdminsFor(null);
             notify(msg);
             reload();
           }}
@@ -2241,6 +2385,120 @@ function GroupModal({
           />
         </Field>
         <ModalError error={error} />
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * 设置某分组的分组管理员：从现有用户里挑人，保存后整体覆盖。
+ * 分组管理员用**自己的账号**登录后台，只能管理本组成员上传资源的可见性。
+ */
+function GroupAdminsModal({
+  token,
+  group,
+  onClose,
+  onSaved,
+}: {
+  token: string;
+  group: AdminGroup;
+  onClose: () => void;
+  onSaved: (msg: string) => void;
+}) {
+  const { data, loading, error } = useAdminData<AdminUser[]>(() => admin.users(token), [token]);
+  const [selected, setSelected] = useState<number[]>(group.admins.map((a) => a.id));
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
+
+  const users = (data ?? []).filter(
+    (u) => !q || u.username.toLowerCase().includes(q.toLowerCase()),
+  );
+
+  function toggle(id: number) {
+    setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  }
+
+  async function save() {
+    setBusy(true);
+    setSaveError("");
+    try {
+      await admin.setGroupAdmins(token, group.id, selected);
+      onSaved(`已更新「${group.name}」的分组管理员`);
+    } catch (e) {
+      setSaveError((e as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`分组管理员 · ${group.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            onClick={onClose}
+            className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
+          >
+            取消
+          </button>
+          <button
+            onClick={save}
+            disabled={busy}
+            className="rounded-xl bg-indigo-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-600 disabled:opacity-60"
+          >
+            {busy ? "保存中…" : "保存"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-slate-400">
+          被指定的人可以用自己的账号从「分组管理员」入口登录，查看、下载本组成员上传的技能 /
+          MCP，并决定它们对哪些分组可见。
+        </p>
+        {loading || error ? (
+          <StateLine loading={loading} error={error} />
+        ) : (
+          <>
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜索用户名…"
+              className={inputCls}
+            />
+            <div className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-2">
+              {users.length === 0 ? (
+                <div className="px-2 py-6 text-center text-sm text-slate-400">没有匹配的用户。</div>
+              ) : (
+                users.map((u) => (
+                  <label
+                    key={u.id}
+                    className="flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(u.id)}
+                      onChange={() => toggle(u.id)}
+                      className="cursor-pointer"
+                    />
+                    <span className="font-medium">{u.username}</span>
+                    <span className="flex-1" />
+                    <span className="text-xs text-slate-400">
+                      {u.groups.length > 0 ? u.groups.map((g) => g.name).join("、") : "无分组"}
+                    </span>
+                  </label>
+                ))
+              )}
+            </div>
+            <p className="text-xs text-slate-400">
+              已选 <span className="font-semibold text-slate-600">{selected.length}</span> 人。
+              取消勾选即撤销该人的分组管理员身份。
+            </p>
+          </>
+        )}
+        <ModalError error={saveError} />
       </div>
     </Modal>
   );
@@ -3153,5 +3411,640 @@ function SettingsForm({
         )}
       </Panel>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 资源详情（超级管理员）：看元数据 + 说明书 / 清单，并可下载压缩体
+// ---------------------------------------------------------------------------
+
+function ResourceDetailModal({
+  token,
+  row,
+  groups,
+  onClose,
+  notify,
+}: {
+  token: string;
+  row: ResourceRow;
+  groups: AdminGroup[];
+  onClose: () => void;
+  notify: (m: string) => void;
+}) {
+  const skill = row.kind === "skill" ? (row.raw as AdminSkill) : null;
+  const mcp = row.kind === "mcp" ? (row.raw as AdminMcp) : null;
+  const [busy, setBusy] = useState(false);
+
+  async function download() {
+    if (!skill) return;
+    setBusy(true);
+    try {
+      const { blob, filename } = await admin.downloadSkill(token, skill.owner, skill.name);
+      saveBlob(blob, filename);
+    } catch (e) {
+      notify((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`${row.name}`}
+      subtitle={`@${row.owner} · ${row.kind === "skill" ? "技能" : "MCP 服务"}`}
+      onClose={onClose}
+      wide
+      footer={
+        skill && skill.has_archive ? (
+          <button
+            onClick={download}
+            disabled={busy}
+            className="flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-600 disabled:opacity-60"
+          >
+            <DownloadIcon width={15} height={15} /> {busy ? "下载中…" : "下载压缩体"}
+          </button>
+        ) : undefined
+      }
+    >
+      <div className="space-y-5">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
+          <DetailField label="版本" value={row.version} />
+          <DetailField label="可见性" value={row.visibility} />
+          <DetailField
+            label="可见分组"
+            value={row.visibility === "public" ? groupVisLabel(row.group_visibility, groups) : "—"}
+          />
+          <DetailField label="标签" value={row.labels.map((l) => l.name).join("、") || "—"} />
+          {skill && <DetailField label="分类" value={skill.category} />}
+          {mcp && <DetailField label="运行时" value={`${mcp.runtime} · ${mcp.protocol}`} />}
+          {skill && <DetailField label="压缩体" value={humanSize(skill.archive_size)} />}
+          <DetailField label="更新于" value={row.updated_at} />
+        </div>
+
+        {skill && (
+          <div>
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+              说明书
+            </div>
+            <div className="max-h-[46vh] overflow-auto rounded-xl border border-slate-200 bg-white p-4">
+              {skill.skill_md ? (
+                <Markdown text={skill.skill_md} />
+              ) : (
+                <p className="text-sm text-slate-400">（没有说明书正文）</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {mcp && (
+          <div>
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+              运行清单
+            </div>
+            <pre className="max-h-[46vh] overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700">
+              {JSON.stringify(mcp.manifest, null, 2)}
+            </pre>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function DetailField({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <div className="text-xs text-slate-400">{label}</div>
+      <div className="mt-0.5 break-all text-slate-700">{value || "—"}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 分组管理员后台：只看、下载、调整管辖分组成员的资源可见性
+// ---------------------------------------------------------------------------
+
+function GroupAdminDashboard({
+  token,
+  username,
+  onLogout,
+}: {
+  token: string;
+  username: string;
+  onLogout: () => void;
+}) {
+  const [me, setMe] = useState<{ username: string; groups: ManagedGroup[] } | null>(null);
+  const [meError, setMeError] = useState("");
+  const [toast, setToast] = useState("");
+  const notify = useCallback((m: string) => {
+    setToast(m);
+    setTimeout(() => setToast(""), 2400);
+  }, []);
+
+  const handleAuthError = useCallback(
+    (e: unknown) => {
+      const err = e as ApiError;
+      if (err.status === 401 || err.status === 403) onLogout();
+      else setMeError(err.message);
+    },
+    [onLogout],
+  );
+
+  useEffect(() => {
+    groupAdmin
+      .me(token)
+      .then((m) => setMe(m))
+      .catch(handleAuthError);
+  }, [token, handleAuthError, username]);
+
+  const myGroups: ManagedGroup[] = me?.groups ?? [];
+  const [kind, setKind] = useState<"skill" | "mcp">("skill");
+  const [skills, setSkills] = useState<GroupAdminSkill[]>([]);
+  const [mcps, setMcps] = useState<GroupAdminMcp[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [q, setQ] = useState("");
+  const [detail, setDetail] = useState<GroupAdminSkill | null>(null);
+  const [visEdit, setVisEdit] = useState<{ kind: "skill" | "mcp"; row: GroupAdminSkill | GroupAdminMcp } | null>(null);
+
+  const reload = useCallback(() => {
+    setLoading(true);
+    setError("");
+    Promise.all([groupAdmin.skills(token), groupAdmin.mcps(token)])
+      .then(([s, m]) => {
+        setSkills(s);
+        setMcps(m);
+      })
+      .catch((e) => {
+        const err = e as ApiError;
+        if (err.status === 401 || err.status === 403) onLogout();
+        else setError(err.message);
+      })
+      .finally(() => setLoading(false));
+  }, [token, handleAuthError]);
+
+  useEffect(reload, [reload]);
+
+  const needle = q.trim().toLowerCase();
+  const skillRows = skills.filter(
+    (r) => !needle || r.name.toLowerCase().includes(needle) || r.owner.toLowerCase().includes(needle),
+  );
+  const mcpRows = mcps.filter(
+    (r) => !needle || r.name.toLowerCase().includes(needle) || r.owner.toLowerCase().includes(needle),
+  );
+  const count = kind === "skill" ? skillRows.length : mcpRows.length;
+
+  async function download(row: GroupAdminSkill) {
+    try {
+      const { blob, filename } = await groupAdmin.downloadSkill(token, row.owner, row.name);
+      saveBlob(blob, filename);
+      notify("已下载，本地审查后可在「可见性」里决定开放范围");
+    } catch (e) {
+      notify((e as Error).message);
+    }
+  }
+
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-slate-200/70 bg-white/80 px-6 py-3.5 backdrop-blur-xl">
+        <Brand sub="· 分组管理员" />
+        <div className="flex-1" />
+        <span className="text-sm text-slate-400">{username || me?.username}</span>
+        <a href="#" className="rounded-lg px-3 py-1.5 text-sm text-slate-500 transition hover:bg-slate-100">
+          市场首页
+        </a>
+        <button
+          onClick={onLogout}
+          className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-slate-500 transition hover:bg-slate-100 hover:text-rose-500"
+        >
+          <LogoutIcon width={16} height={16} /> 退出
+        </button>
+      </header>
+
+      <main className="mx-auto max-w-[1400px] px-6 py-9">
+        <h1 className="text-[28px] font-bold tracking-wide text-slate-800">分组管理</h1>
+        <p className="mt-2 text-slate-400">
+          查看、下载本组成员上传的资源，审查后决定对哪些分组可见。范围只到你所管辖的分组。
+        </p>
+
+        <div className="mt-6 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+            我管理的分组
+          </span>
+          {myGroups.length === 0 ? (
+            <span className="text-sm text-slate-400">—</span>
+          ) : (
+            myGroups.map((g) => (
+              <span
+                key={g.id}
+                className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-600"
+              >
+                {g.name} · {g.users} 人
+              </span>
+            ))
+          )}
+        </div>
+
+        {meError && <div className="mt-5 text-sm text-rose-500">{meError}</div>}
+
+        <div className="mt-7 flex flex-wrap items-center gap-3">
+          <div className="flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+            {(["skill", "mcp"] as const).map((k) => (
+              <button
+                key={k}
+                onClick={() => setKind(k)}
+                className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
+                  kind === k ? "bg-indigo-500 text-white" : "text-slate-500 hover:bg-slate-100"
+                }`}
+              >
+                {k === "skill" ? "技能" : "MCP 服务"}
+              </button>
+            ))}
+          </div>
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="搜索名称 / 作者…"
+            className={`${inputCls} max-w-[240px]`}
+          />
+          <div className="flex-1" />
+          <span className="text-sm text-slate-400">
+            共 <span className="font-semibold text-slate-600">{count}</span> 个
+          </span>
+        </div>
+
+        <div className="mt-4">
+          {loading || error ? (
+            <StateLine loading={loading} error={error} />
+          ) : kind === "skill" ? (
+            skillRows.length === 0 ? (
+              <Panel>本组成员还没有上传技能。</Panel>
+            ) : (
+              <Table head={["技能", "分类", "可见性", "可见分组", "压缩体", "更新于", "操作"]}>
+                {skillRows.map((r) => (
+                  <tr key={`${r.owner}/${r.name}`} className="text-slate-700">
+                    <td className="px-5 py-3">
+                      <div className="font-semibold text-slate-800">{r.name}</div>
+                      <div className="text-xs text-slate-400">@{r.owner}</div>
+                    </td>
+                    <td className="px-5 py-3 text-slate-500">{r.category}</td>
+                    <td className="px-5 py-3">
+                      <Badge kind={r.visibility === "public" ? "public" : "private"}>
+                        {r.visibility}
+                      </Badge>
+                    </td>
+                    <td className="px-5 py-3 text-xs text-slate-500">
+                      {r.visibility === "public" ? groupVisLabel(r.group_visibility, myGroups) : "—"}
+                    </td>
+                    <td className="px-5 py-3 text-xs text-slate-500">
+                      {r.has_archive ? humanSize(r.archive_size) : "—"}
+                    </td>
+                    <td className="px-5 py-3 text-xs text-slate-400">{r.updated_at}</td>
+                    <td className="px-5 py-3">
+                      <RowActions>
+                        <MiniButton onClick={() => setDetail(r)}>详情</MiniButton>
+                        <MiniButton onClick={() => download(r)}>下载</MiniButton>
+                        <MiniButton onClick={() => setVisEdit({ kind: "skill", row: r })}>
+                          可见性
+                        </MiniButton>
+                      </RowActions>
+                    </td>
+                  </tr>
+                ))}
+              </Table>
+            )
+          ) : mcpRows.length === 0 ? (
+            <Panel>本组成员还没有上传 MCP 服务。</Panel>
+          ) : (
+            <Table head={["MCP", "运行时", "可见性", "可见分组", "更新于", "操作"]}>
+              {mcpRows.map((r) => (
+                <tr key={`${r.owner}/${r.name}`} className="text-slate-700">
+                  <td className="px-5 py-3">
+                    <div className="font-semibold text-slate-800">{r.name}</div>
+                    <div className="text-xs text-slate-400">@{r.owner}</div>
+                  </td>
+                  <td className="px-5 py-3 text-slate-500">
+                    {r.runtime} · {r.protocol}
+                  </td>
+                  <td className="px-5 py-3">
+                    <Badge kind={r.visibility === "public" ? "public" : "private"}>
+                      {r.visibility}
+                    </Badge>
+                  </td>
+                  <td className="px-5 py-3 text-xs text-slate-500">
+                    {r.visibility === "public" ? groupVisLabel(r.group_visibility, myGroups) : "—"}
+                  </td>
+                  <td className="px-5 py-3 text-xs text-slate-400">{r.updated_at}</td>
+                  <td className="px-5 py-3">
+                    <RowActions>
+                      <MiniButton onClick={() => setVisEdit({ kind: "mcp", row: r })}>
+                        可见性
+                      </MiniButton>
+                    </RowActions>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </div>
+      </main>
+
+      {detail && (
+        <GroupSkillDetailModal
+          token={token}
+          skill={detail}
+          myGroups={myGroups}
+          onClose={() => setDetail(null)}
+          notify={notify}
+        />
+      )}
+      {visEdit && (
+        <GroupVisibilityModal
+          token={token}
+          kind={visEdit.kind}
+          row={visEdit.row}
+          myGroups={myGroups}
+          onClose={() => setVisEdit(null)}
+          onSaved={() => {
+            setVisEdit(null);
+            notify("已更新可见性");
+            reload();
+          }}
+        />
+      )}
+
+      {toast && (
+        <div className="fixed bottom-7 left-1/2 z-[100] -translate-x-1/2 rounded-xl bg-slate-800 px-4 py-2.5 text-sm text-white shadow-2xl">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GroupSkillDetailModal({
+  token,
+  skill,
+  myGroups,
+  onClose,
+  notify,
+}: {
+  token: string;
+  skill: GroupAdminSkill;
+  myGroups: ManagedGroup[];
+  onClose: () => void;
+  notify: (m: string) => void;
+}) {
+  const [detail, setDetail] = useState<GroupAdminSkillDetail | null>(null);
+  const [error, setError] = useState("");
+  const [version, setVersion] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    groupAdmin
+      .skillDetail(token, skill.owner, skill.name)
+      .then((d) => {
+        setDetail(d);
+        setVersion(d.version);
+      })
+      .catch((e) => setError((e as Error).message));
+  }, [token, skill.owner, skill.name]);
+
+  async function download() {
+    setBusy(true);
+    try {
+      const { blob, filename } = await groupAdmin.downloadSkill(
+        token,
+        skill.owner,
+        skill.name,
+        version || undefined,
+      );
+      saveBlob(blob, filename);
+      notify("已下载到本地，审查后用「可见性」决定开放范围");
+    } catch (e) {
+      notify((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={skill.name}
+      subtitle={`@${skill.owner} · ${skill.category}`}
+      onClose={onClose}
+      wide
+      footer={
+        skill.has_archive ? (
+          <button
+            onClick={download}
+            disabled={busy}
+            className="flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-600 disabled:opacity-60"
+          >
+            <DownloadIcon width={15} height={15} /> {busy ? "下载中…" : "下载压缩体"}
+          </button>
+        ) : undefined
+      }
+    >
+      {error ? (
+        <div className="py-10 text-center text-sm text-rose-500">加载失败：{error}</div>
+      ) : !detail ? (
+        <div className="flex items-center justify-center gap-2.5 py-10 text-slate-400">
+          <Spinner width={18} height={18} /> 加载中…
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
+            <DetailField label="版本" value={detail.version} />
+            <DetailField label="可见性" value={detail.visibility} />
+            <DetailField
+              label="可见分组"
+              value={
+                detail.visibility === "public"
+                  ? groupVisLabel(detail.group_visibility, myGroups)
+                  : "—"
+              }
+            />
+            <DetailField label="压缩体" value={detail.has_archive ? humanSize(detail.archive_size) : "—"} />
+            <DetailField label="标签" value={detail.tags.join("、") || "—"} />
+            <DetailField label="更新于" value={detail.updated_at} />
+          </div>
+          {detail.versions.length > 1 && (
+            <Field label="下载版本">
+              <select
+                value={version}
+                onChange={(e) => setVersion(e.target.value)}
+                className={inputCls}
+              >
+                {detail.versions.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                    {v === detail.version ? "（最新）" : ""}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {detail.description && (
+            <p className="text-sm text-slate-600">{detail.description}</p>
+          )}
+          <div>
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+              说明书
+            </div>
+            <div className="max-h-[46vh] overflow-auto rounded-xl border border-slate-200 bg-white p-4">
+              {detail.skill_md ? (
+                <Markdown text={detail.skill_md} />
+              ) : (
+                <p className="text-sm text-slate-400">（没有说明书正文）</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/**
+ * 分组管理员调整可见性：只能选择自己管辖的分组；当前已授予的其他分组原样保留。
+ * 当前为「所有分组可见」时，显式选择分组即收窄为所选集合。
+ */
+function GroupVisibilityModal({
+  token,
+  kind,
+  row,
+  myGroups,
+  onClose,
+  onSaved,
+}: {
+  token: string;
+  kind: "skill" | "mcp";
+  row: GroupAdminSkill | GroupAdminMcp;
+  myGroups: ManagedGroup[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const parsed = parseGroupVisibility(row.group_visibility);
+  const currentIds = parsed === "all" ? [] : parsed;
+  const others = currentIds.filter((id) => !myGroups.some((g) => g.id === id));
+
+  const [visibility, setVisibility] = useState(row.visibility === "public" ? "public" : "private");
+  const [selected, setSelected] = useState<number[]>(() =>
+    parsed === "all"
+      ? myGroups.map((g) => g.id)
+      : myGroups.filter((g) => currentIds.includes(g.id)).map((g) => g.id),
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  function toggle(id: number) {
+    setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  }
+
+  async function save() {
+    if (visibility === "public" && selected.length === 0) {
+      setError("公开时至少选择一个可见分组；只想让作者本人可见请选 private。");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const body = { visibility, group_ids: selected };
+      if (kind === "skill") await groupAdmin.updateSkill(token, row.owner, row.name, body);
+      else await groupAdmin.updateMcp(token, row.owner, row.name, body);
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`可见性 · ${row.name}`}
+      subtitle={`@${row.owner} · ${kind === "skill" ? "技能" : "MCP 服务"}`}
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            onClick={onClose}
+            className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
+          >
+            取消
+          </button>
+          <button
+            onClick={save}
+            disabled={busy}
+            className="rounded-xl bg-indigo-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-600 disabled:opacity-60"
+          >
+            {busy ? "保存中…" : "保存"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        <div>
+          <div className="mb-2 text-sm font-medium text-slate-600">可见性</div>
+          <div className="flex gap-4 text-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                checked={visibility === "private"}
+                onChange={() => setVisibility("private")}
+              />
+              私有（仅作者本人）
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                checked={visibility === "public"}
+                onChange={() => setVisibility("public")}
+              />
+              公开（按分组开放）
+            </label>
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-2 text-sm font-medium text-slate-600">对我管辖的分组可见</div>
+          {myGroups.length === 0 ? (
+            <p className="text-sm text-slate-400">你还没有管辖的分组。</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {myGroups.map((g) => {
+                const on = selected.includes(g.id);
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => toggle(g.id)}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                      on
+                        ? "border-indigo-300 bg-indigo-50 text-indigo-600"
+                        : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                    }`}
+                  >
+                    {g.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {parsed === "all" && (
+            <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-600">
+              该资源当前「所有分组可见」。保存后会收窄为你选中的分组。
+            </p>
+          )}
+          {others.length > 0 && (
+            <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
+              另有超级管理员授予的分组（{others.map((id) => `#${id}`).join("、")}）不受影响，保存时保留。
+            </p>
+          )}
+        </div>
+
+        <ModalError error={error} />
+      </div>
+    </Modal>
   );
 }

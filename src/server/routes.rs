@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 
 use crate::shared::{
@@ -16,6 +16,7 @@ use crate::shared::{
 use super::auth;
 use super::admin;
 use super::crypto;
+use super::group_admin;
 use super::db::{db_params, Db};
 use super::error::ApiError;
 use super::ldap;
@@ -84,6 +85,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/admin/groups/{id}",
             patch(admin::group_update).delete(admin::group_delete),
         )
+        // 分组管理员授权（局部管理员，凭自己的账号登录 /v1/group-admin/*）。
+        .route(
+            "/v1/admin/groups/{id}/admins",
+            put(admin::group_admins_set),
+        )
         .route(
             "/v1/admin/labels",
             get(admin::labels).post(admin::label_create),
@@ -142,6 +148,27 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/admin/ldap/sync", post(admin::ldap_sync))
         .route("/v1/admin/export", get(admin::export))
         .route("/v1/admin/import", post(admin::import))
+        // 管理后台：下载任意资源的压缩体（不受市场可见性约束）。
+        .route(
+            "/v1/admin/skills/{owner}/{name}/archive",
+            get(admin::skill_archive_download),
+        )
+        // 分组管理员（局部管理员）：用户自己的 JWT 鉴权，范围收敛到管辖分组。
+        .route("/v1/group-admin/me", get(group_admin::me))
+        .route("/v1/group-admin/skills", get(group_admin::skills_list))
+        .route(
+            "/v1/group-admin/skills/{owner}/{name}",
+            get(group_admin::skill_detail).patch(group_admin::skill_patch),
+        )
+        .route(
+            "/v1/group-admin/skills/{owner}/{name}/archive",
+            get(group_admin::skill_archive),
+        )
+        .route("/v1/group-admin/mcps", get(group_admin::mcps_list))
+        .route(
+            "/v1/group-admin/mcps/{owner}/{name}",
+            patch(group_admin::mcp_patch),
+        )
         // 技能压缩体可能较大，放宽请求体上限至 512 MiB
         .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
         // 调试期：放行跨源前端（Tauri webview / 浏览器）直连本 Hub。

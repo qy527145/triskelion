@@ -12,6 +12,10 @@ import type {
   CallsQuery,
   CallsResp,
   FavoritesResp,
+  GroupAdminMcp,
+  GroupAdminMe,
+  GroupAdminSkill,
+  GroupAdminSkillDetail,
   GroupVisibility,
   ImportSummary,
   LdapSyncResp,
@@ -340,6 +344,151 @@ async function adminReq<T>(
   return data as T;
 }
 
+/** 把响应体保存为本地文件（浏览器下载）。 */
+export function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** 从 Content-Disposition 里取文件名；缺失时用回退名。 */
+function filenameOf(res: Response, fallback: string): string {
+  const cd = res.headers.get("content-disposition") ?? "";
+  const m = /filename="?([^";]+)"?/.exec(cd);
+  return m ? m[1] : fallback;
+}
+
+/** 管理后台的二进制下载（X-Admin-Token 鉴权）。 */
+async function adminBlob(path: string, token: string): Promise<{ blob: Blob; filename: string }> {
+  let res: Response;
+  try {
+    res = await fetch(rel(path), { headers: { "X-Admin-Token": token } });
+  } catch (e) {
+    throw new ApiError(0, "无法连接 Hub：" + (e as Error).message);
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { error: text };
+    }
+    const msg =
+      (data && typeof data === "object" && "error" in data
+        ? (data as { error: string }).error
+        : null) ?? res.statusText;
+    throw new ApiError(res.status, msg);
+  }
+  return { blob: await res.blob(), filename: filenameOf(res, "resource") };
+}
+
+// ---------------------------------------------------------------------------
+// 分组管理员（局部管理员）：用户自己的 JWT 鉴权，范围收敛到管辖分组
+// ---------------------------------------------------------------------------
+
+async function groupReq<T>(
+  path: string,
+  token: string,
+  opts: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  const { method = "GET", body } = opts;
+  const headers: Record<string, string> = { Authorization: "Bearer " + token };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetch(rel(path), {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    throw new ApiError(0, "无法连接 Hub：" + (e as Error).message);
+  }
+  if (res.status === 204) return null as T;
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { error: text };
+  }
+  if (!res.ok) {
+    const msg =
+      (data && typeof data === "object" && "error" in data
+        ? (data as { error: string }).error
+        : null) ?? res.statusText;
+    throw new ApiError(res.status, msg);
+  }
+  return data as T;
+}
+
+async function groupBlob(path: string, token: string): Promise<{ blob: Blob; filename: string }> {
+  let res: Response;
+  try {
+    res = await fetch(rel(path), { headers: { Authorization: "Bearer " + token } });
+  } catch (e) {
+    throw new ApiError(0, "无法连接 Hub：" + (e as Error).message);
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { error: text };
+    }
+    const msg =
+      (data && typeof data === "object" && "error" in data
+        ? (data as { error: string }).error
+        : null) ?? res.statusText;
+    throw new ApiError(res.status, msg);
+  }
+  return { blob: await res.blob(), filename: filenameOf(res, "resource") };
+}
+
+function resourcePath(owner: string, name: string, suffix = ""): string {
+  return (
+    "/v1/group-admin/skills/" +
+    encodeURIComponent(owner) +
+    "/" +
+    encodeURIComponent(name) +
+    suffix
+  );
+}
+
+export const groupAdmin = {
+  me: (token: string) => groupReq<GroupAdminMe>("/v1/group-admin/me", token),
+  skills: (token: string) => groupReq<GroupAdminSkill[]>("/v1/group-admin/skills", token),
+  skillDetail: (token: string, owner: string, name: string) =>
+    groupReq<GroupAdminSkillDetail>(resourcePath(owner, name), token),
+  updateSkill: (
+    token: string,
+    owner: string,
+    name: string,
+    body: { visibility?: string; group_ids?: number[] },
+  ) => groupReq<null>(resourcePath(owner, name), token, { method: "PATCH", body }),
+  downloadSkill: (token: string, owner: string, name: string, version?: string) =>
+    groupBlob(resourcePath(owner, name, "/archive") + (version ? `?version=${encodeURIComponent(version)}` : ""), token),
+  mcps: (token: string) => groupReq<GroupAdminMcp[]>("/v1/group-admin/mcps", token),
+  updateMcp: (
+    token: string,
+    owner: string,
+    name: string,
+    body: { visibility?: string; group_ids?: number[] },
+  ) =>
+    groupReq<null>(
+      "/v1/group-admin/mcps/" + encodeURIComponent(owner) + "/" + encodeURIComponent(name),
+      token,
+      { method: "PATCH", body },
+    ),
+};
+
 export const admin = {
   stats: (token: string) => adminReq<AdminStats>("/v1/admin/stats", token),
   users: (token: string) => adminReq<AdminUser[]>("/v1/admin/users", token),
@@ -369,6 +518,24 @@ export const admin = {
     adminReq<null>("/v1/admin/groups/" + id, token, { method: "PATCH", body }),
   deleteGroup: (token: string, id: number) =>
     adminReq<null>("/v1/admin/groups/" + id, token, { method: "DELETE" }),
+  /** 整体覆盖某分组的分组管理员名单（空数组 = 撤销全部授权）。 */
+  setGroupAdmins: (token: string, id: number, user_ids: number[]) =>
+    adminReq<null>("/v1/admin/groups/" + id + "/admins", token, {
+      method: "PUT",
+      body: { user_ids },
+    }),
+
+  /** 下载任意技能的压缩体（后台审查用，不受市场可见性约束）。 */
+  downloadSkill: (token: string, owner: string, name: string, version?: string) =>
+    adminBlob(
+      "/v1/admin/skills/" +
+        encodeURIComponent(owner) +
+        "/" +
+        encodeURIComponent(name) +
+        "/archive" +
+        (version ? `?version=${encodeURIComponent(version)}` : ""),
+      token,
+    ),
 
   // 标签 CRUD
   labels: (token: string) => adminReq<AdminLabel[]>("/v1/admin/labels", token),

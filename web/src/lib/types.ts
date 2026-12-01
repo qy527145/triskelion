@@ -290,12 +290,67 @@ export interface LdapSyncResp {
   failed: { username: string; error: string }[];
 }
 
+/** 分组管理员（局部管理员）的账号摘要。 */
+export interface GroupAdminUser {
+  id: number;
+  username: string;
+}
+
 export interface AdminGroup {
   id: number;
   name: string;
   description: string;
   users: number;
   created_at: string;
+  /** 该分组的局部管理员：凭自己的账号登录后台，管理本组成员资源的可见性。 */
+  admins: GroupAdminUser[];
+}
+
+/** 分组管理员登录后看到的管辖分组。 */
+export interface ManagedGroup {
+  id: number;
+  name: string;
+  description: string;
+  users: number;
+}
+
+export interface GroupAdminMe {
+  username: string;
+  groups: ManagedGroup[];
+}
+
+/** 分组管理员资源列表里的技能行。 */
+export interface GroupAdminSkill {
+  owner: string;
+  name: string;
+  category: string;
+  visibility: string;
+  group_visibility: string;
+  version: string;
+  description: string;
+  tags: string[];
+  archive_size: number;
+  has_archive: boolean;
+  updated_at: string;
+}
+
+export interface GroupAdminSkillDetail extends GroupAdminSkill {
+  skill_md: string;
+  mcp_dependencies: string[];
+  preferred_tools: string[];
+  versions: string[];
+}
+
+export interface GroupAdminMcp {
+  owner: string;
+  name: string;
+  visibility: string;
+  group_visibility: string;
+  version: string;
+  runtime: string;
+  protocol: string;
+  manifest: McpManifest;
+  updated_at: string;
 }
 
 export interface AdminLabel {

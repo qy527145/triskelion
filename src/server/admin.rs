@@ -648,6 +648,12 @@ async fn distinct_calls_column(db: &Db, col: &str) -> Result<Vec<String>, ApiErr
 // 分组 CRUD
 // ---------------------------------------------------------------------------
 
+#[derive(Serialize, Clone)]
+pub struct GroupAdminUser {
+    id: i64,
+    username: String,
+}
+
 #[derive(Serialize)]
 pub struct AdminGroup {
     id: i64,
@@ -655,10 +661,33 @@ pub struct AdminGroup {
     description: String,
     users: i64,
     created_at: String,
+    /// 该分组的局部管理员（凭自己的账号登录 `/v1/group-admin/*`）。
+    admins: Vec<GroupAdminUser>,
 }
 
 pub async fn groups(State(state): S, headers: HeaderMap) -> Result<Json<Vec<AdminGroup>>, ApiError> {
     require_admin(&state, &headers)?;
+    let mut admins: HashMap<i64, Vec<GroupAdminUser>> = HashMap::new();
+    let rows = state
+        .db
+        .query_map(
+            "SELECT ga.group_id, u.id, u.username FROM group_admins ga
+                 JOIN users u ON u.id = ga.user_id ORDER BY u.username",
+            db_params![],
+            |r| {
+                Ok((
+                    r.get::<i64>(0)?,
+                    GroupAdminUser {
+                        id: r.get(1)?,
+                        username: r.get(2)?,
+                    },
+                ))
+            },
+        )
+        .await?;
+    for (gid, user) in rows {
+        admins.entry(gid).or_default().push(user);
+    }
     let out = state
         .db
         .query_map(
@@ -673,11 +702,74 @@ pub async fn groups(State(state): S, headers: HeaderMap) -> Result<Json<Vec<Admi
                     description: r.get(2)?,
                     created_at: r.get(3)?,
                     users: r.get(4)?,
+                    admins: Vec::new(),
                 })
             },
         )
         .await?;
+    let out = out
+        .into_iter()
+        .map(|mut g| {
+            g.admins = admins.remove(&g.id).unwrap_or_default();
+            g
+        })
+        .collect();
     Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct GroupAdminsReq {
+    #[serde(default)]
+    user_ids: Vec<i64>,
+}
+
+/// 整体覆盖某分组的分组管理员名单（空数组 = 撤销全部授权）。
+pub async fn group_admins_set(
+    State(state): S,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(req): Json<GroupAdminsReq>,
+) -> Result<StatusCode, ApiError> {
+    require_admin(&state, &headers)?;
+    let exists = state
+        .db
+        .query_opt("SELECT 1 FROM groups WHERE id = ?1", db_params![id])
+        .await?
+        .is_some();
+    if !exists {
+        return Err(ApiError::not_found("未找到该分组"));
+    }
+    let mut ids: Vec<i64> = Vec::new();
+    for uid in &req.user_ids {
+        if ids.contains(uid) {
+            continue;
+        }
+        let ok = state
+            .db
+            .query_opt("SELECT 1 FROM users WHERE id = ?1", db_params![*uid])
+            .await?
+            .is_some();
+        if !ok {
+            return Err(ApiError::bad_request("指定的用户不存在"));
+        }
+        ids.push(*uid);
+    }
+    state
+        .db
+        .execute("DELETE FROM group_admins WHERE group_id = ?1", db_params![id])
+        .await?;
+    let now = now_string();
+    for uid in ids {
+        state
+            .db
+            .execute(
+                "INSERT INTO group_admins(user_id, group_id, created_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO NOTHING",
+                db_params![uid, id, now],
+            )
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -724,6 +816,7 @@ pub async fn group_create(
         description: req.description.trim().to_string(),
         users: 0,
         created_at: now,
+        admins: Vec::new(),
     }))
 }
 
@@ -781,10 +874,14 @@ pub async fn group_delete(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     require_admin(&state, &headers)?;
-    // 解除该分组的全部成员关联（FK 亦会级联，这里显式清理以防 FK 未启用）。
+    // 解除该分组的全部成员关联与管理员授权（FK 亦会级联，这里显式清理以防 FK 未启用）。
     state
         .db
         .execute("DELETE FROM user_groups WHERE group_id = ?1", db_params![id])
+        .await?;
+    state
+        .db
+        .execute("DELETE FROM group_admins WHERE group_id = ?1", db_params![id])
         .await?;
     let n = state
         .db
@@ -1392,6 +1489,67 @@ pub async fn skill_delete(
     } else {
         Err(ApiError::not_found("未找到该技能"))
     }
+}
+
+#[derive(Deserialize)]
+pub struct ArchiveVersionQuery {
+    version: Option<String>,
+}
+
+/// 管理后台：下载技能压缩体（便于超级管理员在后台审查资源内容）。
+/// 与市场端不同，这里不受 visibility / group_visibility 约束。
+pub async fn skill_archive_download(
+    State(state): S,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(q): Query<ArchiveVersionQuery>,
+) -> Result<Response, ApiError> {
+    require_admin(&state, &headers)?;
+    let row = state
+        .db
+        .query_opt(
+            "SELECT s.id, s.archive_sha256, s.version FROM skills s JOIN users u ON u.id = s.owner_id
+             WHERE u.username = ?1 AND s.name = ?2",
+            db_params![owner, name],
+        )
+        .await?
+        .ok_or_else(|| ApiError::not_found("未找到该技能"))?;
+    let (id, mut sha, mut version): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+    if let Some(ver) = q.version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        let r = state
+            .db
+            .query_opt(
+                "SELECT archive_sha256, version FROM skill_versions
+                 WHERE skill_id = ?1 AND version = ?2",
+                db_params![id, ver],
+            )
+            .await?
+            .ok_or_else(|| ApiError::not_found(format!("版本 {ver} 不存在")))?;
+        sha = r.get(0)?;
+        version = r.get(1)?;
+    }
+    if sha.is_empty() {
+        return Err(ApiError::not_found("该技能没有压缩体（纯文本裸说明书包）"));
+    }
+    let path = skills::find_blob(&state, &sha).ok_or_else(|| ApiError::not_found("压缩体文件缺失"))?;
+    let bytes =
+        std::fs::read(&path).map_err(|e| ApiError::internal(format!("读取压缩体失败: {e}")))?;
+    let (ext, mime) = match crate::archive::detect(&bytes) {
+        crate::archive::Format::Gzip => ("tar.gz", "application/gzip"),
+        _ => ("tar.zst", "application/zstd"),
+    };
+    let filename = format!("{}-{}.{ext}", name, version);
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 /// 管理后台：列出某技能已发布的全部版本副本（新→旧）。

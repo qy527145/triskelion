@@ -8,6 +8,7 @@
 mod auth;
 mod admin;
 mod crypto;
+mod group_admin;
 mod db;
 mod error;
 mod ldap;

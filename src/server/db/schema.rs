@@ -46,6 +46,18 @@ CREATE TABLE IF NOT EXISTS user_groups (
     FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
 ){TAIL};
 
+-- 分组管理员：把「本组成员上传资源的可见性」下放给普通用户。
+-- 由超级管理员在管理后台指定，一人可管多个分组；鉴权走用户自己的 JWT，
+-- 与 ADMIN_TOKEN 那套全局管理身份互不干扰。删除用户或分组时随 FK 级联清理。
+CREATE TABLE IF NOT EXISTS group_admins (
+    user_id    {INT} NOT NULL,
+    group_id   {INT} NOT NULL,
+    created_at {KEYTEXT} NOT NULL,
+    PRIMARY KEY (user_id, group_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+){TAIL};
+
 -- MCP 注册表：manifest 以 JSON 文本整存，逻辑分类/可见性单列索引。
 -- group_visibility：'all' 表示所有分组可见（默认），或 JSON 数组 [id,...] 限定可见分组。
 CREATE TABLE IF NOT EXISTS mcps (
@@ -369,7 +381,7 @@ mod tests {
     #[test]
     fn statements_split() {
         let stmts = split_statements(&render(Dialect::Sqlite, SCHEMA));
-        assert_eq!(stmts.len(), 14, "应为 14 张表（索引单列），实际 {}", stmts.len());
+        assert_eq!(stmts.len(), 15, "应为 15 张表（索引单列），实际 {}", stmts.len());
         assert!(stmts.iter().all(|s| s.to_uppercase().starts_with("CREATE TABLE")));
     }
 }
