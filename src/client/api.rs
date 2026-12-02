@@ -372,6 +372,57 @@ impl HubClient {
             })
     }
 
+    // -----------------------------------------------------------------------
+    // 分组管理员（/v1/group-admin/*）：返回原始 JSON，由 group_admin 模块解析
+    // -----------------------------------------------------------------------
+
+    pub fn ga_get(&self, path: &str) -> Result<serde_json::Value, HubError> {
+        let resp = self
+            .auth(self.http.get(self.url(&format!("/v1/group-admin{path}"))))
+            .send()
+            .map_err(HubError::transport)?;
+        Self::parse(resp)
+    }
+
+    pub fn ga_patch(&self, path: &str, body: &serde_json::Value) -> Result<(), HubError> {
+        let resp = self
+            .auth(self.http.patch(self.url(&format!("/v1/group-admin{path}"))))
+            .json(body)
+            .send()
+            .map_err(HubError::transport)?;
+        Self::ok_empty(resp)
+    }
+
+    /// 分组管理员下载管辖成员的技能压缩体（含私有资源）。
+    pub fn ga_skill_archive(
+        &self,
+        owner: &str,
+        name: &str,
+        version: Option<&str>,
+    ) -> Result<Vec<u8>, HubError> {
+        let mut rb = self.auth(
+            self.http
+                .get(self.url(&format!("/v1/group-admin/skills/{owner}/{name}/archive"))),
+        );
+        if let Some(v) = version.filter(|v| !v.is_empty()) {
+            rb = rb.query(&[("version", v)]);
+        }
+        let resp = rb.send().map_err(HubError::transport)?;
+        let status = resp.status();
+        if !status.is_success() {
+            let code = status.as_u16();
+            let message = resp
+                .json::<crate::shared::ErrorResp>()
+                .map(|e| e.error)
+                .unwrap_or_else(|_| status.to_string());
+            return Err(HubError { status: code, message });
+        }
+        resp.bytes().map(|b| b.to_vec()).map_err(|e| HubError {
+            status: status.as_u16(),
+            message: format!("读取压缩体失败: {e}"),
+        })
+    }
+
     pub fn skill_delete(&self, owner: &str, name: &str) -> Result<(), HubError> {
         let resp = self
             .auth(self.http.delete(self.url(&format!("/v1/skill/{owner}/{name}"))))

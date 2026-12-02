@@ -199,6 +199,17 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/js
 ```
 
 同一组接口可直接被 CLI / agent 复用：登录换 JWT → 列表 / 详情 / 下载 → 审查后 PATCH 可见性。
+`tsk group-admin`（别名 `tsk ga`）就是这层封装，列表 / 详情都支持 `--json` 供 agent 解析：
+
+```bash
+tsk ga me                                   # 管辖的分组（id / 名称 / 成员数）
+tsk ga skills --private [--owner alice] [--category skill] [--query 关键字] [--json]
+tsk ga mcps --private [--json]
+tsk ga show alice/my-skill                  # 元数据 + SKILL.md；MCP 加 --mcp 看 manifest
+tsk ga pull alice/my-skill[@0.2.0]          # 解压到 ./tsk-review/alice/my-skill 供本地审查
+tsk ga publish alice/my-skill --group 研发一部   # 公开给管辖分组（只管一个分组时可省略 --group）
+tsk ga unpublish alice/my-skill             # 收回为私有
+```
 
 ### 全量资源包导入 / 导出
 

@@ -2,6 +2,7 @@
 
 mod api;
 mod config;
+mod group_admin;
 mod mcp2cli;
 mod secrets;
 mod skill;
@@ -88,6 +89,12 @@ enum Cmd {
     Secret {
         #[command(subcommand)]
         cmd: SecretCmd,
+    },
+    /// 分组管理员：审查本组成员上传的资源（含私有），决定是否公开给管辖分组
+    #[command(name = "group-admin", visible_alias = "ga")]
+    GroupAdmin {
+        #[command(subcommand)]
+        cmd: group_admin::GaCmd,
     },
     /// 把 MCP 当 CLI 运行：自动拉取并注入变量
     #[command(disable_help_flag = true)]
@@ -225,6 +232,7 @@ pub fn run() -> Result<()> {
             SecretCmd::List => cmd_secret_list(),
             SecretCmd::Rm { key } => cmd_secret_rm(&key),
         },
+        Cmd::GroupAdmin { cmd } => group_admin::run(cmd),
         Cmd::Run { package, args } => cmd_run(&package, &args),
     }
 }

@@ -569,7 +569,7 @@ pub fn pull(package: &str, dir: Option<PathBuf>) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// 解压 tar 压缩体到目标目录，按魔数自动识别 zstd（新）或 gzip（历史遗留）。
-fn unpack_archive(bytes: &[u8], target: &Path) -> Result<()> {
+pub(super) fn unpack_archive(bytes: &[u8], target: &Path) -> Result<()> {
     match archive::detect(bytes) {
         Format::Zstd => {
             let dec = zstd::stream::Decoder::new(bytes).context("初始化 zstd 解码器")?;
