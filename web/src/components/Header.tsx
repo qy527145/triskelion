@@ -26,12 +26,14 @@ export default function Header({
   user,
   onLogin,
   onLogout,
+  groupAdmin = false,
 }: {
   tab: Tab;
   onTab: (t: Tab) => void;
   user: string | null;
   onLogin: () => void;
   onLogout: () => void;
+  groupAdmin?: boolean;
 }) {
   const personalActive = isPersonal(tab);
   return (
@@ -70,6 +72,15 @@ export default function Header({
 
       {user ? (
         <div className="flex items-center gap-3">
+          {groupAdmin && (
+            <a
+              href="#group-admin"
+              className="rounded-[10px] border border-indigo-200 px-3 py-1.5 text-sm font-medium text-indigo-500 transition hover:bg-indigo-50"
+              title="管理本组成员上传资源的可见性"
+            >
+              分组管理
+            </a>
+          )}
           <button
             onClick={() => onTab("profile")}
             className="flex items-center gap-2 rounded-full border border-indigo-100 bg-indigo-50/50 py-1 pl-1 pr-3 transition hover:border-indigo-200 hover:bg-indigo-50"

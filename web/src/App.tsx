@@ -11,7 +11,7 @@ import SecretModal from "./components/SecretModal";
 import TransferModal from "./components/TransferModal";
 import EditProfileModal from "./components/EditProfileModal";
 import { SearchIcon, PlusIcon, KeyIcon, TrashIcon, Spinner } from "./components/icons";
-import { api, clearAuth, getUser } from "./lib/api";
+import { api, clearAuth, getToken, getUser, groupAdmin } from "./lib/api";
 import { initials } from "./lib/color";
 import type { FavoritesResp, McpInfo, ReactKind, SecretInfo, SkillInfo, WhoamiResp } from "./lib/types";
 import { SKILL_CATEGORIES } from "./lib/types";
@@ -36,6 +36,7 @@ const PERSONAL: { id: Tab; label: string }[] = [
 export default function App() {
   const [user, setUser] = useState<string | null>(getUser());
   const [tab, setTab] = useState<Tab>("skill-market");
+  const [isGroupAdmin, setIsGroupAdmin] = useState(false);
 
   const [items, setItems] = useState<McpInfo[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -96,6 +97,22 @@ export default function App() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    const token = getToken();
+    if (!user || !token) {
+      setIsGroupAdmin(false);
+      return;
+    }
+    let alive = true;
+    groupAdmin
+      .me(token)
+      .then((m) => alive && setIsGroupAdmin(m.groups.length > 0))
+      .catch(() => alive && setIsGroupAdmin(false));
+    return () => {
+      alive = false;
+    };
+  }, [user]);
 
   // 受管标签清单（供市场筛选）。
   useEffect(() => {
@@ -223,7 +240,14 @@ export default function App() {
 
   return (
     <div className="min-h-full">
-      <Header tab={tab} onTab={switchTab} user={user} onLogin={() => setShowLogin(true)} onLogout={logout} />
+      <Header
+        tab={tab}
+        onTab={switchTab}
+        user={user}
+        onLogin={() => setShowLogin(true)}
+        onLogout={logout}
+        groupAdmin={isGroupAdmin}
+      />
 
       <main className="mx-auto max-w-6xl px-6 py-9 pb-16">
         <div className="flex flex-wrap items-end justify-between gap-6">

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { admin, api, groupAdmin, saveBlob, ApiError } from "../lib/api";
+import { admin, api, clearAuth, getToken, getUser, groupAdmin, saveBlob, setAuth, ApiError } from "../lib/api";
 import { docFilename, humanSize, parseGroupVisibility, SKILL_CATEGORIES } from "../lib/types";
 import type {
   AdminGroup,
@@ -33,12 +33,6 @@ import Markdown from "./Markdown";
 import { DownloadIcon, LogoutIcon, PlusIcon, Spinner, StarIcon, TrashIcon } from "./icons";
 
 const TOKEN_KEY = "tsk_admin_token";
-/** 分组管理员的登录会话（用户 JWT），与超级管理员的 ADMIN_TOKEN 分开存。 */
-const GROUP_SESSION_KEY = "tsk_group_admin_session";
-/** 退出 / 失效时一并清掉市场登录态，避免分组管理员换号后仍带着旧 token。 */
-function clearGroupSession() {
-  sessionStorage.removeItem(GROUP_SESSION_KEY);
-}
 
 /** 侧边导航按「资源 / 成员 / 运维」分组，把相关页面组织在一起。 */
 const NAV_SECTIONS = [
@@ -68,39 +62,14 @@ const NAV_SECTIONS = [
 ] as const;
 type AdminTab = (typeof NAV_SECTIONS)[number]["tabs"][number]["id"];
 
-function loadGroupSession(): { token: string; username: string } | null {
-  const raw = sessionStorage.getItem(GROUP_SESSION_KEY);
-  if (!raw) return null;
-  try {
-    const v = JSON.parse(raw) as { token?: string; username?: string };
-    return v.token ? { token: v.token, username: v.username ?? "" } : null;
-  } catch {
-    return null;
-  }
-}
-
 export default function AdminPanel() {
   const [token, setToken] = useState<string | null>(() => sessionStorage.getItem(TOKEN_KEY));
-  const [groupSession, setGroupSession] = useState(() => loadGroupSession());
   const [authed, setAuthed] = useState(false);
 
   function logout() {
     sessionStorage.removeItem(TOKEN_KEY);
-    clearGroupSession();
     setToken(null);
-    setGroupSession(null);
     setAuthed(false);
-  }
-
-  // 分组管理员：用市场账号登录，进入收敛到管辖分组的后台。
-  if (groupSession) {
-    return (
-      <GroupAdminDashboard
-        token={groupSession.token}
-        username={groupSession.username}
-        onLogout={logout}
-      />
-    );
   }
 
   if (!token || !authed) {
@@ -112,8 +81,8 @@ export default function AdminPanel() {
           setAuthed(true);
         }}
         onGroupAuthed={(s) => {
-          sessionStorage.setItem(GROUP_SESSION_KEY, JSON.stringify(s));
-          setGroupSession(s);
+          setAuth(s.token, s.username);
+          window.location.hash = GROUP_ADMIN_ROUTE;
         }}
       />
     );
@@ -121,18 +90,57 @@ export default function AdminPanel() {
   return <Dashboard token={token} onLogout={logout} />;
 }
 
+export const GROUP_ADMIN_ROUTE = "group-admin";
+
+export function GroupAdminPage() {
+  const [session, setSession] = useState(() => {
+    const t = getToken();
+    return t ? { token: t, username: getUser() ?? "" } : null;
+  });
+
+  if (!session) {
+    return (
+      <TokenGate
+        initialMode="group"
+        onAuthed={() => {
+          window.location.hash = "admin";
+        }}
+        onGroupAuthed={(s) => {
+          setAuth(s.token, s.username);
+          setSession(s);
+        }}
+      />
+    );
+  }
+  return (
+    <GroupAdminDashboard
+      token={session.token}
+      username={session.username}
+      onLogout={() => {
+        clearAuth();
+        window.location.hash = "";
+      }}
+      onExit={() => {
+        window.location.hash = "";
+      }}
+    />
+  );
+}
+
 // ---------------------------------------------------------------------------
 // 登录入口：超级管理员（ADMIN_TOKEN）/ 分组管理员（本账号）
 // ---------------------------------------------------------------------------
 
 function TokenGate({
+  initialMode = "super",
   onAuthed,
   onGroupAuthed,
 }: {
+  initialMode?: "super" | "group";
   onAuthed: (token: string) => void;
   onGroupAuthed: (s: { token: string; username: string }) => void;
 }) {
-  const [mode, setMode] = useState<"super" | "group">("super");
+  const [mode, setMode] = useState<"super" | "group">(initialMode);
   const [value, setValue] = useState(sessionStorage.getItem(TOKEN_KEY) ?? "");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -3528,10 +3536,12 @@ function GroupAdminDashboard({
   token,
   username,
   onLogout,
+  onExit,
 }: {
   token: string;
   username: string;
   onLogout: () => void;
+  onExit: () => void;
 }) {
   const [me, setMe] = useState<{ username: string; groups: ManagedGroup[] } | null>(null);
   const [meError, setMeError] = useState("");
@@ -3544,10 +3554,11 @@ function GroupAdminDashboard({
   const handleAuthError = useCallback(
     (e: unknown) => {
       const err = e as ApiError;
-      if (err.status === 401 || err.status === 403) onLogout();
+      if (err.status === 401) onLogout();
+      else if (err.status === 403) onExit();
       else setMeError(err.message);
     },
-    [onLogout],
+    [onLogout, onExit],
   );
 
   useEffect(() => {
@@ -3577,7 +3588,7 @@ function GroupAdminDashboard({
       })
       .catch((e) => {
         const err = e as ApiError;
-        if (err.status === 401 || err.status === 403) onLogout();
+        if (err.status === 401 || err.status === 403) handleAuthError(e);
         else setError(err.message);
       })
       .finally(() => setLoading(false));

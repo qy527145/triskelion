@@ -1,20 +1,22 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
-import AdminPanel from "./components/AdminPanel";
+import AdminPanel, { GROUP_ADMIN_ROUTE, GroupAdminPage } from "./components/AdminPanel";
 import "./index.css";
 
-const isAdminRoute = () => window.location.hash.replace(/^#\/?/, "") === "admin";
+const currentRoute = () => window.location.hash.replace(/^#\/?/, "");
 
-/** 极简路由：`#admin` 进入管理后台（专供管理员），其余进入市场。 */
+/** 极简路由：`#admin` 超级管理后台，`#group-admin` 分组管理面板（沿用市场登录态），其余进入市场。 */
 function Root() {
-  const [admin, setAdmin] = useState(isAdminRoute());
+  const [route, setRoute] = useState(currentRoute());
   useEffect(() => {
-    const onHash = () => setAdmin(isAdminRoute());
+    const onHash = () => setRoute(currentRoute());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  return admin ? <AdminPanel /> : <App />;
+  if (route === "admin") return <AdminPanel />;
+  if (route === GROUP_ADMIN_ROUTE) return <GroupAdminPage />;
+  return <App />;
 }
 
 createRoot(document.getElementById("root")!).render(
