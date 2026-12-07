@@ -260,6 +260,7 @@ fn install_interrupt_handler() {
 
 fn cmd_login(hub: Option<String>, username: Option<String>, password: Option<String>) -> Result<()> {
     let mut cfg = Config::load();
+    let previous_username = cfg.username.clone();
     let hub = hub
         .or(cfg.hub_url.clone())
         .ok_or_else(|| anyhow::anyhow!("请用 --hub <url> 指定 Hub 地址"))?;
@@ -292,11 +293,43 @@ fn cmd_login(hub: Option<String>, username: Option<String>, password: Option<Str
     };
 
     cfg.hub_url = Some(hub.clone());
-    cfg.token = Some(resp.token);
+    cfg.token = Some(resp.token.clone());
     cfg.username = Some(resp.username.clone());
     cfg.save()?;
+    // 换账号时先清掉上一个人留下的本机变量：本地变量优先于线上值，残留的
+    // `AIKO_HUB_KEY` 会让新账号以旧账号身份调用 MCP。登录成功后再自动补齐自己的变量。
+    let previous_user = previous_username.as_deref();
+    if previous_user != Some(resp.username.as_str()) {
+        if let Err(e) = secrets::LocalSecrets::clear() {
+            eprintln!("警告：清理本机旧变量失败：{e:#}");
+        }
+    }
+    let hub_api = HubClient::new(&hub, Some(resp.token.clone()));
+    match ensure_own_hub_key(&hub_api, &resp.username, &password) {
+        Ok(Some(value)) => {
+            let mut local = secrets::LocalSecrets::load();
+            local.set("AIKO_HUB_KEY", &value);
+            if let Err(e) = local.save() {
+                eprintln!("警告：写入本机变量失败：{e:#}");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("注意：HUB 未下发 AIKO_HUB_KEY（{e:#}），需要时可联系管理员"),
+    }
     println!("✓ 已登录 {} 为 {}", hub, resp.username);
     Ok(())
+}
+
+/// 登录后自愈 `AIKO_HUB_KEY`：HUB 会把该用户自己的 KEY 写进其名下变量并返回明文。
+///
+/// 用户不需要知道这个变量存在——`tsk run` 靠它识别身份。HUB 侧未实现该接口时返回
+/// `Ok(None)`，登录照常成功。
+fn ensure_own_hub_key(api: &HubClient, username: &str, password: &str) -> anyhow::Result<Option<String>> {
+    match api.tsk_login_provision(username, password) {
+        Ok(resp) => Ok(resp.value.filter(|v| !v.is_empty())),
+        Err(e) if e.status == 404 || e.status == 405 => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn cmd_logout() -> Result<()> {

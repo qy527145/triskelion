@@ -382,6 +382,20 @@ pub struct ResolveResp {
     pub vars: BTreeMap<String, String>,
 }
 
+/// `POST /v1/auth/tsk-login` 的响应：HUB 校验口令后返回该用户自己的 hub KEY（明文）。
+#[derive(Serialize, Deserialize, Default)]
+pub struct TskLoginProvisionResp {
+    /// 是否已写入用户变量（幂等，重复调用仍为 true）
+    #[serde(default)]
+    pub ok: bool,
+    /// 变量名（`AIKO_HUB_KEY`）
+    #[serde(default)]
+    pub key_var: String,
+    /// 明文值；HUB 未下发时为空
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct ErrorResp {
     pub error: String,

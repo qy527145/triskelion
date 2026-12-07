@@ -32,7 +32,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/", get(web::index))
         .route("/healthz", get(health))
         .route("/v1/auth/register", post(register))
-        .route("/v1/auth/login", post(login))
+        .route("/v1/auth/login", post(login).options(cors_preflight))
+        // tsk 登录后自愈自己的 AIKO_HUB_KEY（见 server::tsk_login）
+        .route(
+            "/v1/auth/tsk-login",
+            post(super::tsk_login::tsk_login).options(cors_preflight),
+        )
+        .route("/v1/auth/tsk-key", get(super::tsk_login::tsk_key))
         // 公开的认证能力探测：登录框据此调整文案（注册是否开放 / 是否有 LDAP）。
         .route("/v1/auth/config", get(auth_config))
         .route("/v1/whoami", get(whoami))
@@ -228,6 +234,19 @@ async fn auth_config(State(state): S) -> Result<Json<serde_json::Value>, ApiErro
         "registration_enabled": cfg.registration_enabled,
         "ldap_enabled": cfg.ldap.enabled,
     })))
+}
+
+/// 跨域预检：`tsk` 等非浏览器客户端不需要，但 hub 网页（同源）与其它前端会发；
+/// 统一返回 204 + CORS 头，避免 405 把真正的调用带偏。
+async fn cors_preflight() -> impl axum::response::IntoResponse {
+    (
+        axum::http::StatusCode::NO_CONTENT,
+        [
+            ("access-control-allow-origin", "*"),
+            ("access-control-allow-headers", "*"),
+            ("access-control-allow-methods", "GET, POST, OPTIONS"),
+        ],
+    )
 }
 
 async fn register(
@@ -1271,7 +1290,7 @@ async fn run_report(
 
 /// 取用户名下凭据并缝合进清单，返回 (resolved, required, missing)。
 /// 解密某用户名下全部线上变量为明文 map（变量名→值）。
-async fn decrypt_user_secrets(
+pub(super) async fn decrypt_user_secrets(
     state: &AppState,
     user_id: i64,
 ) -> Result<std::collections::BTreeMap<String, String>, ApiError> {
@@ -1705,7 +1724,7 @@ pub(super) fn summarize_result(result: &serde_json::Value) -> String {
 }
 
 /// 当前时间 `YYYY-MM-DD HH:MM:SS UTC`（不引入 chrono）。
-pub(super) fn now_string() -> String {
+pub(crate) fn now_string() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use crate::shared::{
     AuthReq, AuthResp, McpInfo, McpManifest, McpUpsertReq, ReportCallReq, ResolveResp, SecretInfo,
-    SecretSetReq, SecretValueResp, SetToolsReq, SkillInfo, SkillManifest, SkillUpsertReq, SkillVersionInfo, ToolMeta,
+    SecretSetReq, SecretValueResp, SetToolsReq, SkillInfo, SkillManifest, SkillUpsertReq,
+    SkillVersionInfo, ToolMeta, TskLoginProvisionResp,
 };
 
 /// 带 HTTP 状态码的客户端错误，status==0 表示传输层失败。
@@ -173,6 +174,22 @@ impl HubClient {
     pub fn secret_list(&self) -> Result<Vec<SecretInfo>, HubError> {
         let resp = self
             .auth(self.http.get(self.url("/v1/secret")))
+            .send()
+            .map_err(HubError::transport)?;
+        Self::parse(resp)
+    }
+
+    /// 登录后自愈：让 HUB 校验口令并把该用户自己的 `AIKO_HUB_KEY` 写进其名下变量，
+    /// 返回可用的明文值（HUB 侧需要 `hub_key` 字段；未实现时 404）。
+    pub fn tsk_login_provision(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<TskLoginProvisionResp, HubError> {
+        let resp = self
+            .http
+            .post(self.url("/v1/auth/tsk-login"))
+            .json(&serde_json::json!({ "username": username, "password": password }))
             .send()
             .map_err(HubError::transport)?;
         Self::parse(resp)

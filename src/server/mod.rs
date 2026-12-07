@@ -15,6 +15,7 @@ mod ldap;
 mod routes;
 mod settings;
 mod skills;
+mod tsk_login;
 mod skillpack;
 mod web;
 
