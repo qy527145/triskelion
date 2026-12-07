@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::shared::{
     AuthReq, AuthResp, McpInfo, McpManifest, McpUpsertReq, ReportCallReq, ResolveResp, SecretInfo,
-    SecretSetReq, SetToolsReq, SkillInfo, SkillManifest, SkillUpsertReq, SkillVersionInfo, ToolMeta,
+    SecretSetReq, SecretValueResp, SetToolsReq, SkillInfo, SkillManifest, SkillUpsertReq, SkillVersionInfo, ToolMeta,
 };
 
 /// 带 HTTP 状态码的客户端错误，status==0 表示传输层失败。
@@ -173,6 +173,15 @@ impl HubClient {
     pub fn secret_list(&self) -> Result<Vec<SecretInfo>, HubError> {
         let resp = self
             .auth(self.http.get(self.url("/v1/secret")))
+            .send()
+            .map_err(HubError::transport)?;
+        Self::parse(resp)
+    }
+
+    /// 读取**本人**某个变量的明文值（`GET /v1/secret/{key}/value`，登录态鉴权）。
+    pub fn secret_value(&self, key: &str) -> Result<SecretValueResp, HubError> {
+        let resp = self
+            .auth(self.http.get(self.url(&format!("/v1/secret/{key}/value"))))
             .send()
             .map_err(HubError::transport)?;
         Self::parse(resp)

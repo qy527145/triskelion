@@ -664,6 +664,20 @@ fn cmd_secret_rm(key: &str) -> Result<()> {
 // run（mcp2cli）
 // ---------------------------------------------------------------------------
 
+/// 本机 tsk 里属于**当前登录用户**的 hub API-KEY：以线上值为准（它挂在当前登录用户名下）。
+///
+/// 故意不用 `~/.tsk/secrets.json` 里的本地值：换账号后本地值仍可能是上一个人的 KEY，
+/// 那正是「登录 10892 却读到 9381 的日志」的来源。要换指向，请重新 `tsk login`。
+fn own_hub_key(api: &HubClient, logged_in: bool) -> Option<String> {
+    if !logged_in {
+        return None;
+    }
+    api.secret_value("AIKO_HUB_KEY")
+        .ok()
+        .map(|v| v.value)
+        .filter(|v| !v.is_empty())
+}
+
 fn cmd_run(package: &str, args: &[String]) -> Result<()> {
     let cfg = Config::load();
     let hub = cfg.hub().ok_or_else(|| {
@@ -681,7 +695,19 @@ fn cmd_run(package: &str, args: &[String]) -> Result<()> {
         }
     };
 
-    let (manifest, required, missing) = resolve_run(&api, &owner, &name)?;
+    let (mut manifest, required, missing) = resolve_run(&api, &owner, &name)?;
+    // 身份绑定：把自己的 hub API-KEY 随请求带上。HUB 用它核对 URL 里的 KEY 是不是本人——
+    // 本机 `tsk secret` 的本地变量优先级高于线上值，旧变量会让调用静默打到别人名下。
+    if let (Some(me), Some(own_key)) = (cfg.username.as_deref(), own_hub_key(&api, cfg.logged_in())) {
+        if me != owner {
+            eprintln!(
+                "注意：`{owner}/{name}` 属于 {owner}，你以 {me} 身份调用；仅当该包公开且不依赖个人凭据时才有意义"
+            );
+        }
+        manifest
+            .headers
+            .insert("X-Hub-Api-Key".into(), own_key);
+    }
     if !missing.is_empty() {
         let pkg = format!("{owner}/{name}");
         eprintln!("`{pkg}` 依赖以下变量：");
