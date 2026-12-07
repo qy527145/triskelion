@@ -2666,6 +2666,48 @@ pub struct UserProvisionResp {
 
 /// 配给一个用户账号（外部系统如 aiko_hub 在登录 / 注册时调用）：按用户名 create-or-update，
 /// 始终同步口令以保持一致；可选随账号注入一个变量。
+/// `GET /v1/admin/users/{username}/secrets/{key}`：管理员只读某个用户的变量明文。
+///
+/// 用途：旧 aiko_hub 的 MCP 需要读用户在 HUB 侧最新的个人变量（如 OA 门户会话）；
+/// 只读、不回写、不记日志。用户名不存在返回 404，变量缺失返回 404。
+pub async fn user_secret_value(
+    State(state): S,
+    headers: HeaderMap,
+    Path((username, key)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&state, &headers)?;
+    let uid: Option<i64> = state
+        .db
+        .query_opt(
+            "SELECT id FROM users WHERE username = ?1",
+            db_params![username],
+        )
+        .await?
+        .map(|r| r.get(0))
+        .transpose()?;
+    let Some(uid) = uid else {
+        return Err(ApiError::not_found("用户不存在"));
+    };
+    let row: Option<(Vec<u8>, Vec<u8>)> = state
+        .db
+        .query_opt(
+            "SELECT nonce, ciphertext FROM secrets WHERE owner_id = ?1 AND key = ?2",
+            db_params![uid, key],
+        )
+        .await?
+        .map(|r| {
+            let nonce: Vec<u8> = r.get(0)?;
+            let ct: Vec<u8> = r.get(1)?;
+            Ok::<_, crate::server::db::DbError>((nonce, ct))
+        })
+        .transpose()?;
+    let Some((nonce, ct)) = row else {
+        return Err(ApiError::not_found("变量不存在"));
+    };
+    let value = crate::server::crypto::decrypt(&state.master_key, &nonce, &ct)?;
+    Ok(Json(serde_json::json!({ "key": key, "value": value })))
+}
+
 pub async fn user_provision(
     State(state): S,
     headers: HeaderMap,

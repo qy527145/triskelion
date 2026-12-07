@@ -141,6 +141,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/admin/secrets", post(admin::secrets_distribute))
         // 外部系统在登录/注册时配给账号（create-or-update + 注入变量）。
         .route("/v1/admin/provision-user", post(admin::user_provision))
+        .route(
+            "/v1/admin/users/{username}/secrets/{key}",
+            get(admin::user_secret_value),
+        )
         .route("/v1/admin/calls", get(admin::calls))
         // 系统设置：注册开关 + LDAP 认证配置；LDAP 连通性测试与本地用户同步。
         .route(
