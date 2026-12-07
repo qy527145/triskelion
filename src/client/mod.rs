@@ -301,10 +301,39 @@ fn cmd_login(hub: Option<String>, username: Option<String>, password: Option<Str
 
 fn cmd_logout() -> Result<()> {
     let mut cfg = Config::load();
+    let previous_user = cfg.username.clone();
     cfg.token = None;
     cfg.username = None;
     cfg.save()?;
-    println!("✓ 已退出登录");
+
+    // 退出登录必须同时清掉本机变量：本地变量优先于线上值，残留的 `AIKO_HUB_KEY`
+    // 会让下一个登录的人（或匿名调用）仍以**上一个人**的身份打到 HUB。
+    let secrets = secrets::LocalSecrets::load();
+    let keys: Vec<String> = secrets.keys().cloned().collect();
+    if keys.is_empty() {
+        println!("✓ 已退出登录（本机无变量需要清理）");
+        return Ok(());
+    }
+    println!(
+        "即将清除本机保存的 {} 个变量：{}",
+        keys.len(),
+        keys.join(", ")
+    );
+    print!("确认清除？[y/N] ");
+    use std::io::{BufRead, Write};
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut answer);
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        println!(
+            "已退出登录，但保留本机变量。⚠ 请稍后执行 `tsk secret rm <变量名>`，\
+             否则下次调用仍可能以上一个账号（{}）的身份进行。",
+            previous_user.unwrap_or_else(|| "未知".into())
+        );
+        return Ok(());
+    }
+    secrets::LocalSecrets::clear()?;
+    println!("✓ 已退出登录，并清除 {}", keys.join(", "));
     Ok(())
 }
 

@@ -54,6 +54,16 @@ impl LocalSecrets {
         Ok(())
     }
 
+    /// 清空全部本地变量（退出登录时调用）。
+    pub fn clear() -> Result<()> {
+        let path = Self::file_path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("删除本地变量 {}", path.display())),
+        }
+    }
+
     pub fn set(&mut self, key: &str, value: &str) {
         self.map.insert(
             key.to_string(),
