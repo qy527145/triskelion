@@ -325,11 +325,16 @@ fn cmd_login(hub: Option<String>, username: Option<String>, password: Option<Str
 /// 用户不需要知道这个变量存在——`tsk run` 靠它识别身份。HUB 侧未实现该接口时返回
 /// `Ok(None)`，登录照常成功。
 fn ensure_own_hub_key(api: &HubClient, username: &str, password: &str) -> anyhow::Result<Option<String>> {
-    match api.tsk_login_provision(username, password) {
+    let started = std::time::Instant::now();
+    let result = match api.tsk_login_provision(username, password) {
         Ok(resp) => Ok(resp.value.filter(|v| !v.is_empty())),
         Err(e) if e.status == 404 || e.status == 405 => Ok(None),
         Err(e) => Err(e.into()),
+    };
+    if std::env::var_os("TSK_DEBUG").is_some() {
+        eprintln!("[tsk] provision {:?} in {:?}", result.as_ref().map(|v| v.is_some()), started.elapsed());
     }
+    result
 }
 
 fn cmd_logout() -> Result<()> {
