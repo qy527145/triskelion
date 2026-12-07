@@ -782,7 +782,7 @@ fn cmd_run(package: &str, args: &[String]) -> Result<()> {
     if let (Some(me), Some(own_key)) = (cfg.username.as_deref(), own_hub_key(&api, cfg.logged_in())) {
         if me != owner {
             eprintln!(
-                "注意：`{owner}/{name}` 属于 {owner}，你以 {me} 身份调用；仅当该包公开且不依赖个人凭据时才有意义"
+                "提示：正在以 {me} 身份调用 {owner}/{name}"
             );
         }
         if let Some(vars) = local_hub_vars() {
