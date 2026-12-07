@@ -891,13 +891,9 @@ async fn mcp_index(
         if v.is_empty() {
             continue;
         }
-        if let Some(slot) = resolved.headers.get_mut(&k) {
-            *slot = v;
-        } else {
-            resolved
-                .headers
-                .insert(format!("x-triskelion-var-{}", k.to_ascii_lowercase()), v);
-        }
+        resolved
+            .headers
+            .insert(format!("x-triskelion-var-{}", k.to_ascii_lowercase()), v);
     }
     // MCP 连接是阻塞 IO（子进程 / 阻塞 HTTP），放到 blocking 线程。
     let tools = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ToolMeta>> {
