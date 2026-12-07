@@ -867,12 +867,25 @@ async fn mcp_index(
     let claims = auth::require_user(&state, &headers).await?;
     let (info, group_vis, id) = load_mcp(&state, &owner, &name).await?;
     ensure_mcp_access(&state, &info, &group_vis, &claims).await?;
-    let (resolved, _required, missing) = stitch_for_user(&state, claims.sub, &info.manifest).await?;
+    let (mut resolved, _required, missing) = stitch_for_user(&state, claims.sub, &info.manifest).await?;
     if !missing.is_empty() {
         return Err(ApiError::bad_request(format!(
             "缺少变量：{}。请在「我的变量」设置后重试",
             missing.join(", ")
         )));
+    }
+    // 身份绑定：把调用者自己的 `AIKO_HUB_KEY` 作为 `X-Hub-Api-Key` 发给上游 MCP。
+    // 上游 hub 据此核对 URL 里的 KEY 是否本人——tsk 本机变量覆盖线上值的旧毛病
+    // 会让整条调用静默以上一个人身份进行，这里至少让服务端能发现。
+    if let Some(own) = decrypt_user_secrets(&state, claims.sub)
+        .await?
+        .get("AIKO_HUB_KEY")
+        .cloned()
+        .filter(|v| !v.is_empty())
+    {
+        resolved
+            .headers
+            .insert("x-hub-api-key".into(), own);
     }
     // MCP 连接是阻塞 IO（子进程 / 阻塞 HTTP），放到 blocking 线程。
     let tools = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ToolMeta>> {

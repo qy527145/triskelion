@@ -196,7 +196,12 @@ impl HttpClient {
                 .build()
                 .expect("构建 HTTP 客户端"),
             url: url.to_string(),
-            headers: headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            // 大小写不敏感：manifest 里的键可能是 `X-Hub-Api-Key`，而 identity 注入写的是
+            // 小写 `x-hub-api-key`；按小写归一后再发，避免同一个头出现两份。
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+                .collect(),
             session_id: None,
             next_id: 1,
         }
