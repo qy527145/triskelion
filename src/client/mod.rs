@@ -678,6 +678,20 @@ fn own_hub_key(api: &HubClient, logged_in: bool) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+fn local_hub_vars() -> Option<BTreeMap<String, String>> {
+    let secrets = secrets::LocalSecrets::load();
+    let map = secrets.values_map();
+    if map.is_empty() { None } else { Some(map) }
+}
+
+/// 本地 `AIKO_HUB_KEY` 与线上值不一致时返回变量名——提示用户清掉本机旧值。
+fn stale_local_keys(local: &BTreeMap<String, String>, own_key: &str) -> Option<String> {
+    match local.get("AIKO_HUB_KEY") {
+        Some(v) if !v.is_empty() && v != own_key => Some("AIKO_HUB_KEY".to_string()),
+        _ => None,
+    }
+}
+
 fn cmd_run(package: &str, args: &[String]) -> Result<()> {
     let cfg = Config::load();
     let hub = cfg.hub().ok_or_else(|| {
@@ -703,6 +717,14 @@ fn cmd_run(package: &str, args: &[String]) -> Result<()> {
             eprintln!(
                 "注意：`{owner}/{name}` 属于 {owner}，你以 {me} 身份调用；仅当该包公开且不依赖个人凭据时才有意义"
             );
+        }
+        if let Some(vars) = local_hub_vars() {
+            if let Some(stale) = stale_local_keys(&vars, &own_key) {
+                eprintln!(
+                    "警告：本机 tsk 变量 {stale} 与当前登录身份（{me}）不一致，本地值会覆盖线上值。\
+                     请执行 `tsk secret rm {stale}` 后重新 `tsk login`。"
+                );
+            }
         }
         manifest
             .headers
