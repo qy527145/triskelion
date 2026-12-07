@@ -877,15 +877,27 @@ async fn mcp_index(
     // 身份绑定：把调用者自己的 `AIKO_HUB_KEY` 作为 `X-Hub-Api-Key` 发给上游 MCP。
     // 上游 hub 据此核对 URL 里的 KEY 是否本人——tsk 本机变量覆盖线上值的旧毛病
     // 会让整条调用静默以上一个人身份进行，这里至少让服务端能发现。
-    if let Some(own) = decrypt_user_secrets(&state, claims.sub)
-        .await?
-        .get("AIKO_HUB_KEY")
-        .cloned()
+    // 同时把本人其它变量（例如 OA 门户会话）作为请求头带上：hub 的 MCP 端点虽然按 URL
+    // 里的 KEY 找到用户，但用户在不同 hub（旧 aiko_hub / 新 triskelion）的个人配置互不同步，
+    // 放头上能让上游以「HUB 里的真实配置」为准。
+    let mut own_vars = decrypt_user_secrets(&state, claims.sub).await?;
+    if let Some(own) = own_vars
+        .remove("AIKO_HUB_KEY")
         .filter(|v| !v.is_empty())
     {
-        resolved
-            .headers
-            .insert("x-hub-api-key".into(), own);
+        resolved.headers.insert("x-hub-api-key".into(), own);
+    }
+    for (k, v) in own_vars {
+        if v.is_empty() {
+            continue;
+        }
+        if let Some(slot) = resolved.headers.get_mut(&k) {
+            *slot = v;
+        } else {
+            resolved
+                .headers
+                .insert(format!("x-triskelion-var-{}", k.to_ascii_lowercase()), v);
+        }
     }
     // MCP 连接是阻塞 IO（子进程 / 阻塞 HTTP），放到 blocking 线程。
     let tools = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ToolMeta>> {
